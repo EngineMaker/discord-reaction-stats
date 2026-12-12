@@ -10,7 +10,7 @@ Discord ギルドのリアクションを「もらった数 / 付けた数」で
 
 | 役割 | 実体 | 実装 |
 |---|---|---|
-| データ収集（スキャン） | Discord 履歴を遡って Neon に書く | `src/scan.ts`（ローカル）/ GitHub Actions（月イチ自動） |
+| データ収集（スキャン） | Discord 履歴を遡って Neon に書く | `src/scan.ts`（em105 の systemd タイマーで月イチ自動） |
 | データ保存 | Neon (Postgres) | `src/db.ts` |
 | レポート生成 | 自己完結 HTML | `src/build-report.ts`（本体）/ `src/report.ts`（CLI ラッパ） |
 | 閲覧ページ | Cloudflare Pages + Discord OAuth | `functions/` |
@@ -54,7 +54,7 @@ GUILD_ID=yyy
 DATABASE_URL=postgres://...        # Neon の接続文字列
 ```
 
-`.env` は `.gitignore` 済み。Node の `--env-file-if-exists` で読むので追加の依存は不要。環境変数を直接渡した場合はそちらが優先される（GitHub Actions では `.env` が無く Secrets から直接渡る）。
+`.env` は `.gitignore` 済み。Node の `--env-file-if-exists` で読むので追加の依存は不要。環境変数を直接渡した場合はそちらが優先される。
 
 ## 使い方（ローカル）
 
@@ -107,17 +107,24 @@ npm run scan -- 2026-06 --fresh    # 進捗を捨てて最初から走査し直�
 
 - フォーラム／スレッド（アーカイブ済み含む）も走査対象。器そのもの（フォーラムチャンネル本体）はメッセージを持たないので対象外。
 - チャンネル数・メッセージ数が多いとレート制限で時間がかかる。discord.js が自動で待機するのでそのまま放置してよい。
-- スキャンの進捗は `node --env-file-if-exists=.env --import tsx scripts/progress.ts [YYYY-MM]` で Neon の実数を確認できる（GitHub の Web ログが滞留して見えるときの真偽判定に使う）。
+- スキャンの進捗は `node --env-file-if-exists=.env --import tsx scripts/progress.ts [YYYY-MM]` で Neon の実数を確認できる。
 
-## 月イチ自動集計（GitHub Actions）
+## 月イチ自動集計（em105 の systemd タイマー）
 
-`.github/workflows/monthly-scan.yml` が毎月 **1日 UTC 22:00（= JST 2日 07:00）** に前月分を自動スキャンする。JST 6時始まりの月境界を確実に跨いだ後に走らせている。
+em105 の systemd ユーザータイマーが毎月 **1日 9:00 (JST)** に前月分を集計する（2026-12 に GitHub Actions から移行。
+Actions は2時間の上限で打ち切られ、60日無コミットで自動無効化もされるため）。
 
-- 集計期間は `scripts/target-period.ts` が「今の JST 時刻が属する期間の前月」を出力する（年またぎ対応）。
-- `workflow_dispatch` で手動実行も可能。`period` 入力で過去分を再集計、`fresh` で `--fresh`。
-- 必要な Secrets: `DISCORD_TOKEN` / `GUILD_ID` / `DATABASE_URL`。
-- `concurrency` で直列化（`scan_state` の取り合い防止）、`timeout-minutes: 120`。
-- **注意**: 60日コミットが無いとワークフローが自動無効化される。`workflow_dispatch` を手動で叩けば復活する。
+- 定義は `deploy/discord-reaction-stats.{service,timer}`。`~/.config/systemd/user/` にシンボリックリンクして有効化する:
+  ```sh
+  ln -s $PWD/deploy/discord-reaction-stats.{service,timer} ~/.config/systemd/user/
+  systemctl --user daemon-reload && systemctl --user enable --now discord-reaction-stats.timer
+  ```
+- 実体は `scripts/monthly-scan.sh`（前月を `scripts/target-period.ts` で算出して `src/scan.ts` を実行）。
+- 成功・失敗・時間切れのどれでも `scripts/notify-result.sh` が Discord の `#alert` に Webhook で知らせる（失敗時は本人メンション付き）。
+- em105 が止まっていた場合は、次に起動したときに実行する（`Persistent=true`）。失敗したら 10 分おきに最大 3 回まで再試行する（続きから再開できる）。
+- 手で動かす: `systemctl --user start discord-reaction-stats.service`（前月分）/ 過去分は `npm run scan -- YYYY-MM`。
+- ログ: `journalctl --user -u discord-reaction-stats -n 100`
+- 必要な `.env` のキー: `DISCORD_TOKEN` / `GUILD_ID` / `DATABASE_URL` / `DISCORD_ALERT_WEBHOOK_URL` / `DISCORD_USER_ID`。
 
 ## 閲覧ページ（Cloudflare Pages + Discord OAuth）
 

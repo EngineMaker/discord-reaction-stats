@@ -1,7 +1,11 @@
 import type { UserRow, ReactionRow, PostCountRow } from './db.js';
 
-// 絞り込み対象のロール。リアクションが0件でもランキングに載せる。
-const FOCUS_ROLE = 'EM住民';
+// 絞り込みの対象。ここに挙げたロールを1つでも持つ人を「住民」として扱い、
+// リアクションが0件でもランキングに載せる。
+// 2026-12 に Discord 側で「EM住民」ロールが拠点別（EM新宿 / EM沼津）に分かれたため複数持てるようにした。
+// ロールは「今の状態」しか持たないので、ここを変えると過去の月の絞り込みも変わる。
+const FOCUS_LABEL = 'EM住民';
+const FOCUS_ROLES = ['EM新宿', 'EM沼津'];
 
 // query だけ持てばよい最小インターフェース。CLI は pg.Pool、Functions は
 // @neondatabase/serverless の Pool を渡す。どちらも { rows } を返すので共通で扱える。
@@ -47,7 +51,8 @@ const hasPosts = postRows.length > 0;
 
 const hasFocusRole = (u: UserRow) => {
   try {
-    return JSON.parse(u.roles ?? '[]').includes(FOCUS_ROLE);
+    const roles: string[] = JSON.parse(u.roles ?? '[]');
+    return roles.some((r) => FOCUS_ROLES.includes(r));
   } catch {
     return false;
   }
@@ -60,7 +65,7 @@ const focusIds = Object.values(users)
 
 if (focusIds.length === 0) {
   console.warn(
-    `⚠ ロール「${FOCUS_ROLE}」を持つメンバーが見つかりません。` +
+    `⚠ ロール「${FOCUS_ROLES.join('」「')}」のどれかを持つメンバーが見つかりません。` +
       'ロール情報はスキャン時に取得します。`npm run scan -- <期間>` を実行し直してください。'
   );
 }
@@ -76,7 +81,7 @@ const payload = {
       { name: u.display_name, avatar: u.avatar_url, focus: hasFocusRole(u) && !!u.is_member },
     ])
   ),
-  focusRole: FOCUS_ROLE,
+  focusRole: FOCUS_LABEL,
   focusIds,
   // { period: { user_id: 投稿数 } }
   posts: postRows.reduce((acc: Record<string, Record<string, number>>, r) => {
@@ -204,7 +209,7 @@ const html = `<!doctype html>
     <button id="tab-given" aria-pressed="false">付けた数</button>
     ${hasPosts ? '<button id="tab-posted" aria-pressed="false">投稿数</button>' : ''}
     <button id="tab-total" aria-pressed="true">合計</button>
-    <label class="check"><input type="checkbox" id="focus-only"> ${FOCUS_ROLE}のみ</label>
+    <label class="check"><input type="checkbox" id="focus-only"> ${FOCUS_LABEL}のみ</label>
   </div>
 
   <div id="overview">

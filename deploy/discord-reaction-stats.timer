@@ -1,0 +1,11 @@
+[Unit]
+Description=discord-reaction-stats を毎月1日 9:00 (JST) に起動
+
+[Timer]
+# 集計期間は JST 1日 6:00 で閉じるので、その3時間後
+OnCalendar=*-*-01 09:00:00 Asia/Tokyo
+# em105 が止まっていたら、次に起動したときに実行する
+Persistent=true
+
+[Install]
+WantedBy=timers.target

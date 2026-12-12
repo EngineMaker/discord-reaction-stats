@@ -6,6 +6,9 @@
 //   4. アクティブとアーカイブで重複しない
 //   5. 権限の無いスレッド/チャンネルは除外される
 //   6. スレッド取得が失敗しても全体は止まらない
+//   7. 集計対象外のチャンネルは配下のスレッドごと除外される
+
+import { isExcludedChannel } from '../src/excluded-channels.js';
 
 const ChannelType = { GuildText: 0, GuildAnnouncement: 5, GuildForum: 15, GuildMedia: 16, GuildVoice: 2 };
 
@@ -64,9 +67,12 @@ const forumWithSecretThread = makeParent('F4', '一部非公開', ChannelType.Gu
   active: [makeThread('t-secret', '見えないスレッド', null, { readable: false }),
            makeThread('t-open', '見えるスレッド', null)],
 });
+const excluded = makeParent('942738040072327190', '集計対象外', ChannelType.GuildText, {
+  active: [makeThread('t-excluded', '対象外のスレッド', null)],
+});
 const voice = makeParent('V1', '通話', ChannelType.GuildVoice);
 
-const allChannels = [forum, text, secretForum, brokenForum, forumWithSecretThread, voice];
+const allChannels = [forum, text, secretForum, brokenForum, forumWithSecretThread, excluded, voice];
 
 // --- scan.js と同じロジック ---
 const me = {};
@@ -82,6 +88,7 @@ let threadCount = 0;
 const logs = [];
 for (const parent of parents) {
   if (!canRead(parent)) continue;
+  if (isExcludedChannel(parent.id)) continue;
   const isContainer = parent.type === ChannelType.GuildForum || parent.type === ChannelType.GuildMedia;
   if (!isContainer) targets.push(parent);
 
@@ -131,4 +138,5 @@ ok('権限の無いフォーラム(F2)配下は入らない', !ids.some((i) => i
 ok('権限の無いスレッドは除外', !ids.includes('t-secret'));
 ok('同じフォーラムの見えるスレッドは拾う', ids.includes('t-open'));
 ok('スレッド取得失敗でも処理継続', logs.some((l) => l.includes('壊れフォーラム')) && ids.includes('t-open'));
+ok('集計対象外のチャンネルと配下スレッドは入らない', !ids.includes(excluded.id) && !ids.includes('t-excluded'));
 ok('期待総数 = 250+1+1+1+1(C1本体)', targets.length === 254);
