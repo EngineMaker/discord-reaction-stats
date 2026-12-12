@@ -12,7 +12,7 @@ TypeScript化 → Neon化 → GitHub Actions月イチ集計 → Cloudflare Pages
 - **検証**: `npm test` 全項目パス / スナップDBからのレポート生成が旧版と同一（合計デフォルト・カットオフ・戻る・EM住民フィルタ全て動作、JSエラーなし）。ロジックは一切変えていない。
 
 ## ② Neon (Postgres) 化（2026-07-23 完了）
-- Neonプロジェクト名 `emaker` / DB名 `discord_reaction_stats`。接続情報は `.env` の `DATABASE_URL`（コミット禁止・トークン同様の扱い）。
+- Neonプロジェクト名 `emaker` / DB名 `neondb`（2026-12 に確認。`discord_reaction_stats` という DB は存在しない）。接続情報は `.env` の `DATABASE_URL`（コミット禁止・トークン同様の扱い）。
 - `db.ts` を `pg.Pool` に置換、`openDb` は非同期に。`scan.ts`/`report.ts` は `await` 対応。
 - **`db.transaction()` は `pg` に無いので `inTransaction()` ヘルパを自作**（`db.connect()` で1本取り出し `BEGIN`〜`COMMIT`/`ROLLBACK`）。1バッチ=1トランザクションの取りこぼし防止は維持。**プールの `query` は毎回別接続になりうるので、トランザクションは必ずクライアントを固定すること。**
 - プレースホルダ `?` → `$1,$2...`、`INSERT OR IGNORE` → `ON CONFLICT ... DO NOTHING`、`ON CONFLICT DO UPDATE`/`excluded` はそのまま通る、`= 1` 比較も維持。

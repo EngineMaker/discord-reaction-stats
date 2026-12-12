@@ -1,6 +1,8 @@
-import { Client, GatewayIntentBits, ChannelType } from 'discord.js';
+import { Client, GatewayIntentBits, ChannelType, SnowflakeUtil } from 'discord.js';
 import { openDb, type ScanStateRow } from './db.js';
 import { periodKeyOf, periodRange } from './period.js';
+import { isExcludedChannel } from './excluded-channels.js';
+import { hasNoMessagesInWindow } from './scan-window.js';
 
 const { DISCORD_TOKEN, GUILD_ID } = process.env;
 const args = process.argv.slice(2);
@@ -18,6 +20,9 @@ if (bad.length > 0) {
   console.error(`期間の形式が不正です: ${bad.join(', ')} (YYYY-MM で指定してください)`);
   process.exit(1);
 }
+
+// 同時に走査するチャンネル数。
+const CONCURRENCY = 4;
 
 // 走査対象の時間範囲。指定された全期間を覆う最小の窓を取る。
 const ranges = periods.map(periodRange);
@@ -59,27 +64,38 @@ async function inTransaction<T>(fn: (q: (sql: string, params?: unknown[]) => Pro
 // リアクション経由で見かけた人。ロール情報は持たないので既存の値を壊さないこと
 // （メンバー一覧側で入れた is_member / roles を上書きしない）。
 // 表示名はサーバーのニックネームを優先したいが、ここで取れるのは User の
-// グローバル表示名だけ。メンバー一覧側 (UPSERT_MEMBER) の方が正確なので、
+// グローバル表示名だけ。メンバー一覧側 (UPSERT_MEMBERS) の方が正確なので、
 // 一度でもメンバーとして記録された人の display_name は上書きしない。
-const UPSERT_USER =
-  `INSERT INTO users (user_id, display_name, avatar_url, is_bot) VALUES ($1, $2, $3, $4)
+const UPSERT_USERS =
+  `INSERT INTO users (user_id, display_name, avatar_url, is_bot)
+   SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::int[])
    ON CONFLICT (user_id) DO UPDATE SET
      display_name = CASE WHEN users.is_member = 1 THEN users.display_name ELSE excluded.display_name END,
      avatar_url = excluded.avatar_url`;
 // ギルドメンバー一覧から入れる方。こちらはロール情報まで持っている。
-const UPSERT_MEMBER =
-  `INSERT INTO users (user_id, display_name, avatar_url, is_bot, is_member, roles) VALUES ($1, $2, $3, $4, 1, $5)
+const UPSERT_MEMBERS =
+  `INSERT INTO users (user_id, display_name, avatar_url, is_bot, is_member, roles)
+   SELECT id, name, avatar, bot, 1, roles
+   FROM unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::text[]) AS m(id, name, avatar, bot, roles)
    ON CONFLICT (user_id) DO UPDATE SET display_name = excluded.display_name,
      avatar_url = excluded.avatar_url, is_bot = excluded.is_bot,
      is_member = 1, roles = excluded.roles`;
-const INSERT_MESSAGE =
+const INSERT_MESSAGES =
   `INSERT INTO messages (message_id, channel_id, author_id, message_ts, period)
-   VALUES ($1, $2, $3, $4, $5) ON CONFLICT (message_id) DO NOTHING`;
-const INSERT_REACTION =
+   SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[])
+   ON CONFLICT (message_id) DO NOTHING`;
+const INSERT_REACTIONS =
   `INSERT INTO reactions
    (message_id, channel_id, emoji_key, emoji_label, emoji_url, giver_id, receiver_id, message_ts, period)
-   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+   SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+                        $6::text[], $7::text[], $8::bigint[], $9::text[])
    ON CONFLICT (message_id, emoji_key, giver_id) DO NOTHING`;
+
+// 行の配列を unnest 用の「列ごとの配列」に組み替える。
+// 1行ずつ INSERT すると行数ぶん Neon との往復が発生して遅いので、1文にまとめる。
+function columns(rows: unknown[][]): unknown[][] {
+  return rows[0].map((_, i) => rows.map((r) => r[i]));
+}
 const SELECT_STATE =
   'SELECT oldest_seen_id, completed FROM scan_state WHERE channel_id = $1 AND period_key = $2';
 const SAVE_STATE =
@@ -121,18 +137,19 @@ client.once('clientReady', async () => {
   await inTransaction(async (q) => {
     // 退会者を現メンバー扱いのまま残さない。リアクションの記録自体は消さない。
     await q("UPDATE users SET is_member = 0, roles = '[]'");
-    for (const m of members.values()) {
+    const rows = [...members.values()].map((m) => {
       const roles = m.roles.cache.filter((r) => r.name !== '@everyone').map((r) => r.name);
-      await q(UPSERT_MEMBER, [
+      return [
         m.id,
         // サーバー内のニックネームを最優先。無ければグローバル表示名 → ユーザー名。
-        // リアクション経由 (UPSERT_USER) では nickname が取れないのでこちらが正となる。
+        // リアクション経由 (UPSERT_USERS) では nickname が取れないのでこちらが正となる。
         m.nickname ?? m.user.globalName ?? m.user.username,
         m.user.displayAvatarURL(),
         m.user.bot ? 1 : 0,
         JSON.stringify(roles),
-      ]);
-    }
+      ];
+    });
+    await q(UPSERT_MEMBERS, columns(rows));
   });
   console.log(`メンバー ${members.size}人のロールを取得しました`);
 
@@ -159,6 +176,11 @@ client.once('clientReady', async () => {
   let threadCount = 0;
   for (const parent of parents) {
     if (!canRead(parent)) continue;
+    // 親ごと飛ばすので、配下のスレッドも対象から外れる
+    if (isExcludedChannel(parent.id)) {
+      console.log('  集計対象外のチャンネルを除外しました');
+      continue;
+    }
     // フォーラム/メディアは器なので、本体は走査しない（メッセージが無い）
     const isContainer = parent.type === ChannelType.GuildForum || parent.type === ChannelType.GuildMedia;
     if (!isContainer) targets.push(parent);
@@ -203,31 +225,40 @@ client.once('clientReady', async () => {
   let totalReactions = 0;
   let totalPosts = 0;
   let skipped = 0;
+  let outOfWindow = 0; // 期間内に投稿がありえず、API を叩かずに飛ばしたチャンネル数
   // 取得できなかった絵文字と、その取りこぼし件数。黙って捨てず最後に必ず報告する。
   const unfetchable = new Map();
 
-  for (const channel of channels.values()) {
+  // 1チャンネル分の走査。
+  async function scanChannel(channel): Promise<void> {
+    if (hasNoMessagesInWindow(channel, windowStart, windowEnd)) {
+      outOfWindow++;
+      return;
+    }
     // 権限は targets を組む時点で確認済み
     const state = (await db.query(SELECT_STATE, [channel.id, periodKey])).rows[0] as
       | ScanStateRow
       | undefined;
     if (state?.completed) {
-      console.log(`  ${label(channel)} ... 走査済み (スキップ)`);
       skipped++;
-      continue;
+      return;
     }
 
     const resuming = !!state?.oldest_seen_id;
-    process.stdout.write(`  ${label(channel)} ${resuming ? '(再開) ' : ''}... `);
+    // 改行まで出力する。改行なしで書くと Actions のログに出ず、どこで止まったか分からない。
+    const channelLabel = label(channel);
+    console.log(`  ${channelLabel} ${resuming ? '(再開) ' : ''}...`);
+    let lastProgressAt = Date.now();
     let scanned = 0;
     let found = 0;
     let posted = 0;   // 期間内の投稿数（リアクションの有無を問わない）
-    let before = state?.oldest_seen_id ?? undefined;
+    // 期間より新しいメッセージは読む必要がないので、期間の終わりから遡り始める
+    let before = state?.oldest_seen_id ?? SnowflakeUtil.generate({ timestamp: windowEnd }).toString();
     let done = false;
 
     // 新しい方から遡る。窓より古いメッセージに到達したら打ち切り。
     while (!done) {
-      const batch = await channel.messages.fetch({ limit: 100, ...(before && { before }) });
+      const batch = await channel.messages.fetch({ limit: 100, before });
       if (batch.size === 0) break;
 
       // 1バッチ分を溜めてから一括コミットする。DB書き込みとカーソル前進を
@@ -256,6 +287,11 @@ client.once('clientReady', async () => {
         if (msg.reactions.cache.size === 0) continue;
 
         for (const reaction of msg.reactions.cache.values()) {
+          // リアクションの問い合わせが遅さの主因なので、ここで1分ごとに途中経過を出す。
+          if (Date.now() - lastProgressAt >= 60_000) {
+            console.log(`    ${channelLabel} 走査中: ${scanned}件走査 / リアクション${found}件`);
+            lastProgressAt = Date.now();
+          }
           const emoji = reaction.emoji;
           const key = emoji.id ?? emoji.name;
           const label = emoji.id ? `:${emoji.name}:` : emoji.name;
@@ -291,30 +327,45 @@ client.once('clientReady', async () => {
 
       // バッチ分の書き込みとカーソル前進を同一トランザクションでコミットする。
       // 途中で落ちても取りこぼし・二重計上のどちらも起きない状態を保つ核心部分。
+      if (batch.size < 100) done = true;
+      const users = new Map<string, unknown[]>(); // 同じ人を1文で2回 UPSERT するとエラーになるため1人1行にする
+      const messages: unknown[][] = [];
+      const reactions: unknown[][] = [];
+      for (const [kind, ...vals] of pending) {
+        if (kind === 'user') users.set(vals[0], vals);
+        else if (kind === 'message') messages.push(vals);
+        else reactions.push(vals);
+      }
+      // 並列に走る他チャンネルのトランザクションとのデッドロックを防ぐため、常に ID 順で書く
+      const sortedUsers = [...users.values()].sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : 1));
       await inTransaction(async (q) => {
-        for (const [kind, ...vals] of pending) {
-          if (kind === 'user') await q(UPSERT_USER, vals);
-          else if (kind === 'message') await q(INSERT_MESSAGE, vals);
-          else await q(INSERT_REACTION, vals);
-        }
+        if (sortedUsers.length > 0) await q(UPSERT_USERS, columns(sortedUsers));
+        if (messages.length > 0) await q(INSERT_MESSAGES, columns(messages));
+        if (reactions.length > 0) await q(INSERT_REACTIONS, columns(reactions));
         await q(SAVE_STATE, [channel.id, periodKey, cursor, done ? 1 : 0]);
       });
 
       before = cursor;
-      if (batch.size < 100) {
-        done = true;
-        await db.query(SAVE_STATE, [channel.id, periodKey, cursor, 1]);
-      }
     }
 
     totalMessages += scanned;
     totalReactions += found;
     totalPosts += posted;
-    console.log(`${scanned}件走査 / 期間内の投稿${posted}件 / リアクション${found}件`);
+    console.log(`  ${channelLabel} → ${scanned}件走査 / 期間内の投稿${posted}件 / リアクション${found}件`);
   }
+
+  // リアクションの問い合わせ制限はチャンネルごとにかかるので、複数チャンネルを並行して進める。
+  // 制限待ちそのものは discord.js が面倒を見る。
+  const queue = [...channels.values()];
+  await Promise.all(
+    Array.from({ length: CONCURRENCY }, async () => {
+      for (let ch = queue.shift(); ch; ch = queue.shift()) await scanChannel(ch);
+    })
+  );
 
   console.log(
     `\n完了: ${totalMessages}メッセージ走査、投稿${totalPosts}件、${totalReactions}リアクション記録` +
+      ` (期間内の投稿なし ${outOfWindow}チャンネル)` +
       (skipped > 0 ? ` (走査済み ${skipped}チャンネルはスキップ)` : '')
   );
   console.log('進捗は保存済み。中断した場合は同じコマンドで再開できます。');

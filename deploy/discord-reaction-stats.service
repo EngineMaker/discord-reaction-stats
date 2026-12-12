@@ -1,0 +1,16 @@
+[Unit]
+Description=discord-reaction-stats: 前月分のリアクションを集計して Neon に保存
+# 起動直後などで失敗しても、続きから再開できるので何度か試す
+StartLimitIntervalSec=1d
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/work/ai/discord-reaction-stats
+ExecStart=%h/work/ai/discord-reaction-stats/scripts/monthly-scan.sh
+# 成功・失敗・時間切れのどれでも呼ばれる。先頭の - は、通知の失敗を集計の失敗にしないため
+ExecStopPost=-%h/work/ai/discord-reaction-stats/scripts/notify-result.sh
+TimeoutStartSec=6h
+TimeoutStopSec=2min
+Restart=on-failure
+RestartSec=10min

@@ -4,22 +4,22 @@ Discord ギルドのリアクションを「もらった数 / 付けた数」で
 
 ## 現在の状況 (2026-07-23 時点)
 
-**クラウド移行①TypeScript化 ②Neon化 ③GitHub Actions月イチ集計 ④Cloudflare Pages/Discord OAuth閲覧ページ、すべて完了・本番稼働中。** https://reactions.emaker.dev/ でメンバー限定のレポート閲覧が動作。ロール取得・投稿数集計・フォーラム対応・合計タブ・合計32カットオフ・戻るボタン・合計デフォルトまで実装・検証済み。
+**クラウド移行①TypeScript化 ②Neon化 ③月イチ自動集計（2026-12 に GitHub Actions から em105 の systemd タイマーへ移行） ④Cloudflare Pages/Discord OAuth閲覧ページ、すべて完了・本番稼働中。** https://reactions.emaker.dev/ でメンバー限定のレポート閲覧が動作。ロール取得・投稿数集計・フォーラム対応・合計タブ・合計32カットオフ・戻るボタン・合計デフォルトまで実装・検証済み。
 
 移行の実装詳細・当時の判断根拠・検証結果は **[docs/cloud-migration.md](docs/cloud-migration.md)** にアーカイブしてある（日常作業では読まなくてよい）。日常で効いてくる要点だけ以下と「設計上の判断」に残す:
 
 - **データストアは Neon (Postgres)。** 接続は `.env` の `DATABASE_URL`（コミット禁止・トークン同様）。**クエリパラメータは `sslmode=verify-full`**（2026-09-01 設定済み）— `require` 等だと pg が「将来 libpq 準拠になり保証が弱まる」旨の警告を出すため、明示している。`db.ts` は `pg.Pool`、`openDb` は非同期。トランザクションは自作 `inTransaction()` で**クライアントを固定**して張ること（プールの `query` は毎回別接続になりうる）。プールは末尾で `await db.end()`（閉じないとハングする）。
 - **実行は `tsx` 経由で `.ts` を直接。** `node --import tsx src/xxx.ts`。ビルド不要。型チェックは `npm run typecheck`（Node + Functions 両方）。
 - **HTML生成は `src/build-report.ts` の `buildReportHtml(db)` に集約**し CLI と Cloudflare Functions で共有。`report.ts` は薄い CLI ラッパ。DB引数は `Queryable` 最小IFで pg(CLI)/`@neondatabase/serverless`(Functions) 両対応。
-- **月イチ集計は GitHub Actions** (`.github/workflows/monthly-scan.yml`, cron `0 0 1 * *` = JST 1日9時)。前月を `scripts/target-period.ts` が算出。`workflow_dispatch` で過去分の手動再集計も可。Secrets: `DISCORD_TOKEN`/`GUILD_ID`/`DATABASE_URL`。**60日コミット無しでワークフロー自動無効化**（手動 dispatch で復活）。
+- **月イチ集計は em105 の systemd ユーザータイマー** (`deploy/discord-reaction-stats.{service,timer}`, 毎月1日 9:00 JST)。前月を `scripts/target-period.ts` が算出し、結果は `scripts/notify-result.sh` が Discord `#alert` に通知。**GitHub Actions は使わない**（2時間の上限で #入室ログ の走査が打ち切られ、60日無コミットで自動無効化もされたため 2026-12 に廃止）。設定値は em105 の `.env`。手順は README の「月イチ自動集計」。
 - **閲覧ページは `functions/` の Pages Functions**（Workers ランタイム）。Discord OAuth で**対象サーバーのメンバー確認が済むまでデータを一切配信しない**。ローカルは `.dev.vars` + `npm run dev`。
 
 ### データ運用のメモ
 - Neon には **2026-06 以降の各月**が入る（月イチバッチが毎月1日 00:00 UTC = JST 1日 09:00 に前月分を追加）。
   特定月の有無を確かめたいときは `scripts/progress.ts` を見ること。**ここに「今何月分がある」を書くとすぐ古くなる**
   — 実際 7月末まで「2026-06 のみ」と書いてあったせいで、8月分が未実行に見えて調査が発生した。
-- **月初は「前月分がまだ無い」のが正常。** cron は毎月1日 00:00 UTC なので、JST 1日 9時までは前月分が入らない。
-  待たずに入れたいときは `gh workflow run monthly-scan.yml -f period=YYYY-MM`（重複実行しても `INSERT OR IGNORE` と `scan_state` で害はない）。
+- **月初は「前月分がまだ無い」のが正常。** タイマーは毎月1日 9:00 JST なので、それまでは前月分が入らない。
+  待たずに入れたいときは em105 で `npm run scan -- YYYY-MM`（重複実行しても `ON CONFLICT DO NOTHING` と `scan_state` で害はない）。
 - **特定期間を消したいとき**は `scripts/delete-period.ts YYYY-MM`（dry-run既定、`--commit` で実行）。`reactions`/`messages`/`scan_state` を1トランザクションでまとめて消す。**`scan_state` を消し忘れると次のバッチが走査済みと誤判定してスキップする**ので注意（スクリプトは3テーブルまとめて消す設計）。users は期間に紐づかないので触らない。DATABASE_URL を使うのでユーザー実行。
 
 ## 設計上の判断（変更する前に読むこと）
@@ -33,7 +33,7 @@ Discord ギルドのリアクションを「もらった数 / 付けた数」で
 この方式の根本的な制約: **取り消されたリアクションは復元できない。** スキャン時点で残っているものしか見えない。この制約はユーザーに説明済みで、了解のうえで進めている。正確に追うには `messageReactionAdd`/`Remove` を購読する常駐 Bot が必要。その場合も既存の `reactions` テーブルにそのまま書けるので、レポート側は変更不要。
 
 ### EM住民ロールは 0 件でもランキングに載せる
-ユーザーの明示的な要件。対象ロール名は `src/build-report.ts` の `FOCUS_ROLE` 定数 (`'EM住民'`) 一箇所で定義している。ロールを増やしたくなったらここを配列化する。
+ユーザーの明示的な要件。対象ロールは `src/build-report.ts` の `FOCUS_ROLES` 配列（`'EM新宿'`, `'EM沼津'`）で定義し、どれか1つを持てば対象。画面の表示名は `FOCUS_LABEL` (`'EM住民'`)。2026-12 に Discord 側で「EM住民」ロールが拠点別に分かれたため配列化した（ユーザー指定。EM成田は含めない）。**ロールは「今の状態」しか持たないので、Discord 側でロール名が変わると過去の月も含めて絞り込みが 0 件になる。**
 
 - ロールは **`scan` の冒頭で毎回 `guild.members.fetch()` して取り直す**。走査済みチャンネルが全部 skip される再実行でも必ず通るので、ロールの付け外しは次回スキャンで反映される
 - `users.roles` はロール**名**の JSON 配列。ID ではなく名前で持っているのは、レポート側が名前で絞り込むため
@@ -48,6 +48,14 @@ Discord ギルドのリアクションを「もらった数 / 付けた数」で
 - メンバー一覧側 (`upsertMember`) が正: `m.nickname ?? m.user.globalName ?? m.user.username`
 - リアクション経由 (`upsertUser`) は `is_member = 1` の人の `display_name` を**上書きしない**（`CASE WHEN` でガード）。これが無いと、メンバー一覧で入れた正しい名前が後から潰される
 - **表示名は DB に保存済みの値なので、直すには再スキャンが必要**
+
+### 集計しないチャンネルがある（ユーザー指定）
+`src/excluded-channels.ts` に ID で列挙（配下のスレッドも除外）: #入室ログ（Bot が毎投稿に6個リアクションを付け、走査だけで数時間かかる）/ #em新宿_天気（Bot 投稿用）/ #管理（非公開、集計しない）。
+Bot 同士のリアクションはもともとレポートで除外しているので、外しても数字は変わらない。
+
+### 期間内に投稿がないチャンネルは API を叩かない
+`src/scan-window.ts`。Discord の ID に作成時刻が入っていることを使い、最新メッセージが期間より前のチャンネルと、期間より後にできたチャンネルを飛ばす（11月分で 560 中 484 件）。また走査は期間の終わりから遡り始める。
+複数チャンネルを `CONCURRENCY`(=4) 並列で走査し、DB 書き込みは1バッチ1文（`unnest`）にまとめている。並列トランザクションのデッドロックを避けるため users は ID 順に書くこと。
 
 ### フォーラム/スレッドも走査する（一度まるごと漏らした）
 **フォーラムチャンネル自体はメッセージを持たず、中の各スレッドが実体。** 当初 `GuildText` と `GuildAnnouncement` だけを対象にしていたため、フォーラムの投稿が丸ごと集計から漏れていた（ユーザーの指摘で発覚）。

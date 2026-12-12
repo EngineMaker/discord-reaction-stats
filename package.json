@@ -8,7 +8,7 @@
     "scan": "node --env-file-if-exists=.env --import tsx src/scan.ts",
     "report": "node --env-file-if-exists=.env --import tsx src/report.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p functions/tsconfig.json",
-    "test": "node --import tsx test/threads.test.ts",
+    "test": "node --import tsx test/threads.test.ts && node --import tsx test/scan-window.test.ts",
     "dev": "wrangler pages dev"
   },
   "keywords": [],

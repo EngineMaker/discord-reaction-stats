@@ -2,38 +2,26 @@
 
 > **迷ったらここだけ読めば戻れます。** 詳細は下に追記式で続きます。
 
-## 🔖 いまの状況（2026-08-22 時点）
+## 🔖 いまの状況（2026-12-12 時点）
 
 **このプロジェクトは何**: Discord サーバー（シェアハウス EngineMaker）のリアクションを
 「もらった数 / 付けた数 / 投稿数」でメンバー別に月イチ集計し、HTML レポートとして
-メンバー限定で見せるツール。**クラウド移行は完了済みで、すでに本番稼働している。**
-公開先は https://reactions.emaker.dev/（Discord OAuth でサーバーメンバーのみ閲覧可）。
+メンバー限定で見せるツール。公開先は https://reactions.emaker.dev/（Discord OAuth でサーバーメンバーのみ閲覧可）。
 
 | | 状態 |
 |---|---|
-| **① TypeScript 化** | ✅ 完了（2026-07-23） |
-| **② Neon (Postgres) 化** | ✅ 完了（2026-07-23）。旧 SQLite からの移行済み |
-| **③ GitHub Actions 月イチ集計** | ✅ 完了・**自動実行が実績を出した**（2026-08-02 の初 cron が success） |
-| **④ Cloudflare Pages + Discord OAuth 閲覧ページ** | ✅ 完了・本番稼働中 |
-| **⑤ 60日無コミットによる Actions 自動無効化** | ⚠️ **要注意。期限が近い（下記）** |
-| **⑥ Node 20 deprecation 警告** | ⏳ 未対応（動いてはいる） |
-| **⑦ 常駐 Bot 化（リアルタイム収集）** | 💤 構想のみ・未着手 |
-
-**つまり、機能開発としては一段落していて、いまは「放っておくと壊れるところ」の面倒を見る局面。**
+| **月イチ自動集計** | ✅ **em105 の systemd タイマー**で毎月1日 9:00 JST（2026-12 に GitHub Actions から移行・Actions は廃止） |
+| **データ** | ✅ 2026-06〜11 が Neon に揃っている（9・10月は #入室ログ 以外完了 = 実質完了） |
+| **閲覧ページ** | ✅ Cloudflare Pages。2026-12-12 に「EM住民のみ」を EM新宿/EM沼津 ロールに直して再公開 |
+| **通知** | ✅ 成功・失敗とも Discord `#alert` に届く（em105 の `.env` の Webhook） |
+| **cf CLI 移行** | ⏳ 次にやる（wrangler の後継。2026-12-08 に 1.0） |
+| **常駐 Bot 化** | 💤 構想のみ |
 
 ### 👉 次にやること
 
-1. **9/21 までに何か1つコミットして push する**（GitHub Actions は 60 日コミットが無いと
-   ワークフローが自動無効化される。最終コミットが 2026-07-23 なので、**目安 2026-09-21 が期限**。
-   すでに 30 日経過）。無効化されても `gh workflow run monthly-scan.yml` で復活はできるが、
-   気づかないと 9 月分の集計が黙って飛ぶ
-2. **2026-08 分の集計が 9/2 朝に自動で走るか見届ける**（cron `0 22 1 * *` = JST 2日 7:00）。
-   結果は `gh run list --workflow=monthly-scan.yml` で確認。実データは
-   `node --env-file-if-exists=.env --import tsx scripts/progress.ts 2026-08`
-3. **Node 20 deprecation 警告への対応を検討**（8/2 の run に出た。`actions/checkout@v4` /
-   `actions/setup-node@v4` を v5 系に上げる。今は強制的に Node 24 で動いていて実害はない）
-4. **保留中の宿題（実害なし）**: `.env` の `DATABASE_URL` に `sslmode=verify-full` を付けると
-   pg の SSL 警告が消える。ユーザー操作（トークンを含むので代理実行しない）
+1. **wrangler → cf CLI への移行**（ユーザーの希望）
+2. **2027-01-01 9:00 の初回自動実行を見届ける**（`#alert` に ✅ が来るか。`journalctl --user -u discord-reaction-stats`）
+3. 使わなくなった GitHub Secrets（`DATABASE_URL` / `GUILD_ID` / `DISCORD_ALERT_WEBHOOK_URL`）の削除はユーザー判断待ち
 
 ---
 
@@ -47,7 +35,12 @@ npm run scan -- 2026-08        # 履歴スキャン → Neon に蓄積（中断�
 npm run scan -- 2026-08 --fresh  # 進捗だけリセットして最初から
 npm run report                 # report.html を生成（gitignore 済み）
 npm run typecheck              # tsc（Node 側 + functions 側の両方）
-npm test                       # test/threads.test.ts（偽 Discord API に対する検証）
+npm test                       # 偽 Discord API でのスレッド収集 + 期間外チャンネル判定のテスト
+
+# 月イチ自動集計（em105）
+systemctl --user list-timers discord-reaction-stats.timer
+systemctl --user start discord-reaction-stats.service   # 前月分を今すぐ
+journalctl --user -u discord-reaction-stats -n 100
 
 # 閲覧ページ（Cloudflare Pages Functions）をローカルで
 npm run dev                    # = wrangler pages dev。localhost:8788。.dev.vars を読む
@@ -163,6 +156,35 @@ WORKLOG 作成にあたって実際に叩いて確認した事実:
 - ユーザーが 7 月分のレポートを実際に見たかどうかは不明
 
 ---
+
+## 2026-12-11〜12 — Mac から em105 へ移設、月イチ集計を em105 に移行
+
+HQ の依頼で Mac から em105 にケースを移した（GitHub から clone。Mac の旧コピーは LAN 外で未確認 —
+Mac にだけ未 push のものが残っている可能性はある。9/23 までの作業は WORKLOG に書かれていなかった）。
+
+**何が壊れていたか**
+- 10/1・11/1 の Actions は 2 時間の上限で cancelled。止まっていたのではなく、最後の 1 チャンネル **#入室ログ**
+  （8/31 作成、Bot「さばがに105」が人物検出のたびに投稿し、毎投稿に 6 個リアクションを付ける）が
+  月 2,600 投稿 × 6 = 約 15,700 回のリアクション問い合わせ（1 回約 1 秒）を要していた。
+  途中経過を改行なしで出していたので Actions のログでは止まって見えた
+- cancelled は `failure()` にならず、失敗通知が飛ばなかった
+- 12/1 は Discord トークン無効（TokenInvalid）で即失敗。その後 60 日無コミットで Actions が自動無効化
+- 12/12 には「EM住民のみ」が 0 件に。Discord 側で「EM住民」ロールが EM新宿 / EM沼津 に分かれ、
+  11月分の集計時にロールを取り直したため
+
+**やったこと（ユーザー承認済み）**
+- Discord Bot トークンは lifelog の Bot（EM105-Claw）を共用（ユーザー指示）。Neon は neonctl でログインして
+  接続文字列を `.env` へ（DB 名は `neondb`。docs の `discord_reaction_stats` は誤記だった）
+- 集計しないチャンネル: #入室ログ / #em新宿_天気 / #管理（ユーザー指定）
+- 高速化: 期間外チャンネルを API なしで飛ばす・4 並列・DB 書き込みを 1 文に → **11月分は 9 分半**で完了
+- em105 の systemd タイマー + `#alert` 通知（ExecStopPost なので時間切れでも通知される）。手動起動で成功・通知まで確認
+- `.github/` を削除し Actions を廃止。GitHub Secret `DISCORD_TOKEN` は削除
+- `FOCUS_ROLES = ['EM新宿', 'EM沼津']`（EM成田は含めない＝ユーザー指定）。wrangler で Cloudflare Pages に再公開
+
+**分かったこと**
+- EM105-Claw に見えないチャンネルは API の一覧に出てこない（#管理 など）。見えている範囲は 11月までの旧 Bot とほぼ同じ
+- このリポジトリは公開なので、以前の Actions ログにはチャンネル名・スレッド名が出ていた
+- wrangler login / neonctl auth をリモートから行うときは、転送先の `127.0.0.1:...` の URL を em105 側で `curl` すれば通る
 
 ## 積み残し・アイデア（急がないもの）
 
