@@ -136,6 +136,20 @@ Actions は2時間の上限で打ち切られ、60日無コミットで自動無
 - `auth/logout.ts` / `_lib/session.ts`（HMAC-SHA256 署名 Cookie）/ `_lib/discord.ts`（OAuth）。
 - HTML 生成は CLI と同じ `src/build-report.ts` を共有する。Neon 接続は Workers ランタイムのため `@neondatabase/serverless` を使う（通常の `pg` TCP は Workers で不可）。
 
+### リンクで表示状態を指定する
+
+```
+https://reactions.emaker.dev/?period=2026-11&sort=given&em=1
+```
+
+| 項目 | 値 | 省略時 |
+|---|---|---|
+| `period` | `YYYY-MM`（集計済みの月） | 最新の月 |
+| `sort` | `received`（もらった数）/ `given`（付けた数）/ `posted`（投稿数）/ `total`（合計） | `total` |
+| `em` | `1` で「EM住民のみ」 | 絞り込みなし |
+
+画面で切り替えると URL も変わるので、そのままコピーして共有できる。未ログインの人が開いても、ログイン後に指定どおり表示される。
+
 ### ローカルで動かす
 
 ```sh
