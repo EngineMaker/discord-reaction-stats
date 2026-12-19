@@ -13,7 +13,7 @@ Discord ギルドのリアクションを「もらった数 / 付けた数」で
 | データ収集（スキャン） | Discord 履歴を遡って Neon に書く | `src/scan.ts`（em105 の systemd タイマーで月イチ自動） |
 | データ保存 | Neon (Postgres) | `src/db.ts` |
 | レポート生成 | 自己完結 HTML | `src/build-report.ts`（本体）/ `src/report.ts`（CLI ラッパ） |
-| 閲覧ページ | Cloudflare Pages + Discord OAuth | `functions/` |
+| 閲覧ページ | Cloudflare Workers + Discord OAuth | `worker/` + `functions/` |
 
 - ソースは TypeScript。ビルドは不要で、`tsx` 経由で `.ts` を直接実行する（`node --import tsx ...`）。
 - 型チェックは `npm run typecheck`（Node 側と Cloudflare Functions 側の両方を走らせる）。
@@ -126,9 +126,9 @@ Actions は2時間の上限で打ち切られ、60日無コミットで自動無
 - ログ: `journalctl --user -u discord-reaction-stats -n 100`
 - 必要な `.env` のキー: `DISCORD_TOKEN` / `GUILD_ID` / `DATABASE_URL` / `DISCORD_ALERT_WEBHOOK_URL` / `DISCORD_USER_ID`。
 
-## 閲覧ページ（Cloudflare Pages + Discord OAuth）
+## 閲覧ページ（Cloudflare Workers + Discord OAuth）
 
-メンバー限定でレポートを閲覧するページ。`functions/` の Pages Functions で動的生成する（静的アセットは持たず、Pages が要求する出力ディレクトリとして空の `public/` を置いている）。
+メンバー限定でレポートを閲覧するページ。`worker/index.ts` が URL を振り分け、`functions/` の各処理が動的に生成する（静的アセットは持たない）。2026-12 に Cloudflare Pages から移行した。
 
 - `/` … セッションを検証し、正当ならレポート、そうでなければログイン画面。
 - `auth/login.ts` … Discord へリダイレクト（`identify` + `guilds` スコープ、state 発行）。
@@ -139,14 +139,14 @@ Actions は2時間の上限で打ち切られ、60日無コミットで自動無
 ### ローカルで動かす
 
 ```sh
-npm run dev            # = wrangler pages dev
+npm run dev            # = wrangler dev --port 8788
 ```
 
 `.dev.vars`（`.env` の内容 + `SESSION_SECRET`、`.gitignore` 済み）を読み込む。Discord Developer Portal の OAuth2 リダイレクト URI に `http://localhost:8788/auth/callback` を登録しておくこと。
 
 ### 本番
 
-`https://reactions.emaker.dev/` で稼働。環境変数は `DATABASE_URL` / `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `GUILD_ID` / `SESSION_SECRET`（本番用は新規生成）。
+`https://reactions.emaker.dev/` で稼働。`npm run deploy` で公開する（GitHub への push では公開されない）。秘密の値は `npx wrangler secret put <名前>` で登録する: `DATABASE_URL` / `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `GUILD_ID` / `SESSION_SECRET`（本番用は新規生成）。
 
 ## 今後: リアルタイム収集
 

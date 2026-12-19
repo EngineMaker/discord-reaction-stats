@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    // Cloudflare Pages Functions は Workers ランタイム。Node ではなく Workers の型を使う。
+    // Cloudflare Workers ランタイム。Node ではなく Workers の型を使う。
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -13,6 +13,6 @@
     "noEmit": true,
     "allowImportingTsExtensions": false
   },
-  // functions と、そこから import する src/build-report.ts を対象にする
-  "include": ["**/*.ts", "../src/build-report.ts", "../src/db.ts"]
+  // worker / functions と、そこから import する src/build-report.ts を対象にする
+  "include": ["**/*.ts", "../worker/**/*.ts", "../src/build-report.ts", "../src/db.ts"]
 }

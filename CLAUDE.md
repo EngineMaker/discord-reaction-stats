@@ -4,7 +4,7 @@ Discord ギルドのリアクションを「もらった数 / 付けた数」で
 
 ## 現在の状況 (2026-07-23 時点)
 
-**クラウド移行①TypeScript化 ②Neon化 ③月イチ自動集計（2026-12 に GitHub Actions から em105 の systemd タイマーへ移行） ④Cloudflare Pages/Discord OAuth閲覧ページ、すべて完了・本番稼働中。** https://reactions.emaker.dev/ でメンバー限定のレポート閲覧が動作。ロール取得・投稿数集計・フォーラム対応・合計タブ・合計32カットオフ・戻るボタン・合計デフォルトまで実装・検証済み。
+**クラウド移行①TypeScript化 ②Neon化 ③月イチ自動集計（2026-12 に GitHub Actions から em105 の systemd タイマーへ移行） ④Discord OAuth閲覧ページ（2026-12 に Cloudflare Pages から Workers へ移行）、すべて完了・本番稼働中。** https://reactions.emaker.dev/ でメンバー限定のレポート閲覧が動作。ロール取得・投稿数集計・フォーラム対応・合計タブ・合計32カットオフ・戻るボタン・合計デフォルトまで実装・検証済み。
 
 移行の実装詳細・当時の判断根拠・検証結果は **[docs/cloud-migration.md](docs/cloud-migration.md)** にアーカイブしてある（日常作業では読まなくてよい）。日常で効いてくる要点だけ以下と「設計上の判断」に残す:
 
@@ -12,7 +12,7 @@ Discord ギルドのリアクションを「もらった数 / 付けた数」で
 - **実行は `tsx` 経由で `.ts` を直接。** `node --import tsx src/xxx.ts`。ビルド不要。型チェックは `npm run typecheck`（Node + Functions 両方）。
 - **HTML生成は `src/build-report.ts` の `buildReportHtml(db)` に集約**し CLI と Cloudflare Functions で共有。`report.ts` は薄い CLI ラッパ。DB引数は `Queryable` 最小IFで pg(CLI)/`@neondatabase/serverless`(Functions) 両対応。
 - **月イチ集計は em105 の systemd ユーザータイマー** (`deploy/discord-reaction-stats.{service,timer}`, 毎月1日 9:00 JST)。前月を `scripts/target-period.ts` が算出し、結果は `scripts/notify-result.sh` が Discord `#alert` に通知。**GitHub Actions は使わない**（2時間の上限で #入室ログ の走査が打ち切られ、60日無コミットで自動無効化もされたため 2026-12 に廃止）。設定値は em105 の `.env`。手順は README の「月イチ自動集計」。
-- **閲覧ページは `functions/` の Pages Functions**（Workers ランタイム）。Discord OAuth で**対象サーバーのメンバー確認が済むまでデータを一切配信しない**。ローカルは `.dev.vars` + `npm run dev`。
+- **閲覧ページは Cloudflare Workers**。入口は `worker/index.ts`（URL の振り分けだけ）、各処理は `functions/`。公開は `npm run deploy`（push では公開されない）。**Discord の Client Secret を Reset したら、Worker の `DISCORD_CLIENT_SECRET` も必ず入れ直す**（忘れるとログインが 502 になる。値は 1Password「Discord EM105-Claw Client Secret」）。Bot トークンは lifelog などと共用なので Reset しない。Discord OAuth で**対象サーバーのメンバー確認が済むまでデータを一切配信しない**。ローカルは `.dev.vars` + `npm run dev`。
 
 ### データ運用のメモ
 - Neon には **2026-06 以降の各月**が入る（月イチバッチが毎月1日 00:00 UTC = JST 1日 09:00 に前月分を追加）。
@@ -123,7 +123,8 @@ Bot 同士のリアクションはもともとレポートで除外している�
 | `src/scan.ts` | Discord 履歴を遡ってリアクション・投稿を収集 |
 | `src/build-report.ts` | 自己完結 HTML の生成本体（CLI と Cloudflare Functions で共有） |
 | `src/report.ts` | 上を呼んで `report.html` に書き出す薄い CLI ラッパ |
-| `functions/` | Cloudflare Pages Functions（Discord OAuth 閲覧ページ）。詳細は [docs/cloud-migration.md](docs/cloud-migration.md) |
+| `worker/index.ts` | 閲覧ページの入口（Cloudflare Workers）。URL を `functions/` の処理へ振り分ける |
+| `functions/` | 閲覧ページの各処理（Discord OAuth・レポート表示）。詳細は [docs/cloud-migration.md](docs/cloud-migration.md) |
 | `scripts/` | 運用スクリプト（`delete-period` / `progress` / `target-period` / `migrate-to-neon`） |
 
 `report.html` は生成物で `.gitignore` 済み。`data.sqlite` は旧 SQLite 版の名残（Neon への一回限りの移行用）。

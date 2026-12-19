@@ -1,10 +1,17 @@
 {
-  // Cloudflare Pages の設定。閲覧ページ (Discord OAuth + レポート表示)。
-  // 静的アセットは持たず、全て functions/ の Pages Functions で動的生成する。
-  // ただし Pages は静的出力ディレクトリを要求するので、空の public/ を置いてある。
+  // Cloudflare Workers の設定。閲覧ページ (Discord OAuth + レポート表示)。
+  // 2026-12 に Cloudflare Pages から移行した。静的アセットは持たず、全て worker/index.ts で動的生成する。
+  // 秘密の値 (DATABASE_URL / DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET / GUILD_ID / SESSION_SECRET) は
+  // Cloudflare 側に secret として登録してある。ローカルは .dev.vars。
   "name": "emaker-reactions",
+  "main": "worker/index.ts",
+  // Pages 時代と同じ値（動作を変えないため）
   "compatibility_date": "2025-01-01",
-  // Node 互換 API（buffer 等）を Functions で使えるようにする
+  // Node 互換 API（buffer 等）を使えるようにする
   "compatibility_flags": ["nodejs_compat"],
-  "pages_build_output_dir": "./public"
+  // 本番の公開先。wrangler deploy で DNS と証明書も自動で用意される
+  "routes": [{ "pattern": "reactions.emaker.dev", "custom_domain": true }],
+  // 動作確認用の仮の URL (*.workers.dev)
+  "workers_dev": true,
+  "observability": { "enabled": true }
 }
