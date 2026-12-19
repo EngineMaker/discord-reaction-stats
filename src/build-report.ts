@@ -14,7 +14,7 @@ export interface Queryable {
 }
 
 // Neon を読んでレポート HTML を組み立てて返す純粋な処理。
-// CLI (report.ts) と Cloudflare Pages Functions の両方から呼ぶ。
+// CLI (report.ts) と Cloudflare Workers (worker/) の両方から呼ぶ。
 // DB プールは呼び出し側が用意し、閉じるのも呼び出し側の責務（ここでは閉じない）。
 export async function buildReportHtml(db: Queryable, includeBots = false): Promise<string> {
 const botFilter = includeBots ? '' : `AND g.is_bot = 0 AND r.is_bot = 0`;

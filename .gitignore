@@ -4,5 +4,5 @@ report*.html
 .env
 .dev.vars
 
-# Cloudflare Wrangler / Pages のローカル生成物
+# Cloudflare Wrangler のローカル生成物
 .wrangler/

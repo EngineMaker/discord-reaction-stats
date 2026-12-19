@@ -9,7 +9,8 @@
     "report": "node --env-file-if-exists=.env --import tsx src/report.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p functions/tsconfig.json",
     "test": "node --import tsx test/threads.test.ts && node --import tsx test/scan-window.test.ts",
-    "dev": "wrangler pages dev"
+    "dev": "wrangler dev --port 8788",
+    "deploy": "wrangler deploy"
   },
   "keywords": [],
   "author": "",

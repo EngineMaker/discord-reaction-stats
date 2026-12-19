@@ -1,5 +1,5 @@
 // CLI: Neon を読んでレポート HTML をファイルに書き出す。
-// HTML 生成本体は build-report.ts に切り出してあり、Cloudflare Pages Functions と共有する。
+// HTML 生成本体は build-report.ts に切り出してあり、Cloudflare Workers と共有する。
 import { writeFileSync } from 'node:fs';
 import { openDb } from './db.js';
 import { buildReportHtml } from './build-report.js';
