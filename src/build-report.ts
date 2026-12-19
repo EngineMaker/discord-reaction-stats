@@ -241,6 +241,24 @@ let period = DATA.periods[DATA.periods.length - 1];
 let detail = null;       // {type:'user'|'emoji', id}
 let focusOnly = false;   // 対象ロールのメンバーだけに絞る
 
+// 表示状態は URL のクエリ文字列でも指定できる（例: ?period=2026-11&sort=given&em=1）。
+// 知らない値は無視して既定の表示にする。ログインを挟むときの持ち回りは functions/_lib/view-query.ts。
+const TABS = ['received', 'given', ...(DATA.hasPosts ? ['posted'] : []), 'total'];
+const query = new URLSearchParams(location.search);
+if (DATA.periods.includes(query.get('period'))) period = query.get('period');
+if (TABS.includes(query.get('sort'))) mode = query.get('sort');
+if (query.get('em') === '1' && DATA.focusIds.length > 0) focusOnly = true;
+
+// 今の表示状態を URL に書く。そのままコピーすれば同じ表示を共有できる。
+// 月は既定値（最新月）が毎月変わるので、省略せず必ず書く。
+let urlTouched = false;  // 操作するまでは URL を開いたときのまま変えない
+function syncUrl() {
+  if (!urlTouched) return;
+  const q = new URLSearchParams({ period, sort: mode, em: focusOnly ? '1' : '0' });
+  history.replaceState(history.state, '', '?' + q);
+}
+function changed() { urlTouched = true; syncUrl(); render(); }
+
 const postsOf = (id) => DATA.posts[period]?.[id] ?? 0;
 
 // 表示のしきい値。「合計」がこの値未満の人はその月は表示しない（ユーザーの要件）。
@@ -433,21 +451,17 @@ function render() {
 
 $('period').innerHTML = DATA.periods.map((p) => '<option value="' + p + '">' + p + '</option>').join('');
 $('period').value = period;
-$('period').onchange = (e) => { period = e.target.value; render(); };
+$('period').onchange = (e) => { period = e.target.value; changed(); };
 
 // 投稿数タブは messages にデータがあるときだけ存在する
-const TABS = ['received', 'given', ...(DATA.hasPosts ? ['posted'] : []), 'total'];
-for (const m of TABS) {
-  $('tab-' + m).onclick = () => {
-    mode = m;
-    for (const t of TABS) $('tab-' + t).setAttribute('aria-pressed', String(t === m));
-    render();
-  };
-}
+const markTab = () => { for (const t of TABS) $('tab-' + t).setAttribute('aria-pressed', String(t === mode)); };
+for (const m of TABS) $('tab-' + m).onclick = () => { mode = m; markTab(); changed(); };
+markTab();
 
 // 対象ロールのメンバーが一人もいなければフィルタ自体を隠す（押しても何も起きないので）
 if (DATA.focusIds.length === 0) $('focus-only').closest('.check').classList.add('hide');
-$('focus-only').onchange = (e) => { focusOnly = e.target.checked; render(); };
+$('focus-only').checked = focusOnly;
+$('focus-only').onchange = (e) => { focusOnly = e.target.checked; changed(); };
 
 document.addEventListener('click', (e) => {
   const row = e.target.closest('.row-link');
@@ -461,6 +475,7 @@ document.addEventListener('click', (e) => {
 // 戻る/進むで詳細⇔一覧を行き来する。file:// でも history API は使える。
 window.addEventListener('popstate', (e) => {
   detail = e.state?.detail ?? null;
+  syncUrl(); // 詳細を見ている間に切り替えた月などを、戻った先の URL にも反映する
   render();
 });
 // 一覧を履歴の基点にしておく

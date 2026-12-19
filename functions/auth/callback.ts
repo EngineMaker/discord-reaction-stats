@@ -2,6 +2,7 @@
 // メンバーだけにセッション Cookie を発行する。ここを通らない限りデータは一切出さない。
 import { exchangeCode, fetchIdentityAndMembership } from '../_lib/discord.js';
 import { signSession, sessionCookie } from '../_lib/session.js';
+import { readReturnQuery, returnCookie } from '../_lib/view-query.js';
 
 interface Env {
   DISCORD_CLIENT_ID: string;
@@ -63,10 +64,11 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   const session = { sub: identity.userId, exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC };
   const token = await signSession(session, env.SESSION_SECRET);
 
-  const headers = new Headers({ Location: `${url.origin}/` });
+  const headers = new Headers({ Location: `${url.origin}/${readReturnQuery(request)}` });
   // セッション Cookie を立て、使い終わった state Cookie は消す
   headers.append('Set-Cookie', sessionCookie(token, SESSION_TTL_SEC));
   headers.append('Set-Cookie', `oauth_state=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`);
+  headers.append('Set-Cookie', returnCookie(''));
 
   return new Response(null, { status: 302, headers });
 };
